@@ -20,8 +20,20 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Android project files
+      - name: Create Android project
         run: flutter create --project-name alein --platforms android .
+
+      - name: Add Internet Permission
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          if permission not in s:
+              s = s.replace('<application', permission + '\n    <application', 1)
+          p.write_text(s)
+          PY
 
       - name: Install dependencies
         run: flutter pub get

@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-const supabaseUrl = 'YOUR_SUPABASE_URL';
-const supabasePublishableKey = 'https://dcwbogbpdbronpqxqgwc.supabase.co/rest/v1/';
+const supabaseUrl = 'https://dcwbogbpdbronpqxqgwc.supabase.co/rest/v1/';
+const supabasePublishableKey = 'sb_publishable_Iu8D1i00GTfHFzc2r-hEpA_lIsgYOzC';
 
 const purple = Color(0xFF9B5CFF);
 const background = Color(0xFF090810);

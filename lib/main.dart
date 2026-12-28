@@ -3,21 +3,22 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const supabaseUrl = 'https://dcwbogbpdbronpqxqgwc.supabase.co';
-const supabasePublishableKey = 'sb_publishable_Iu8D1i00GTfHFzc2r-hEpA_lIsgYOzC';
+const supabasePublishableKey =
+    'sb_publishable_Iu8D1i00GTfHFzc2r-hEpA_lIsgYOzC';
 
 const purple = Color(0xFF9B5CFF);
 const bg = Color(0xFF090810);
 const panel = Color(0xFF171421);
 const muted = Color(0xFFAAA4B8);
 
+final db = Supabase.instance.client;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
   await Supabase.initialize(
     url: supabaseUrl,
     anonKey: supabasePublishableKey,
   );
-
   runApp(const AleinApp());
 }
 
@@ -38,10 +39,184 @@ class AleinApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const MainPage(),
+      home: const AuthGate(),
     );
   }
 }
+
+void showMessage(BuildContext context, String value) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(value)),
+  );
+}
+
+String errorText(Object error) {
+  return error.toString().replaceFirst('Exception: ', '');
+}
+
+// --------------------------------------------------
+// AUTH
+// --------------------------------------------------
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<AuthState>(
+      stream: db.auth.onAuthStateChange,
+      builder: (context, snapshot) {
+        if (db.auth.currentSession != null) {
+          return const MainPage();
+        }
+        return const LoginPage();
+      },
+    );
+  }
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final phone = TextEditingController();
+  final code = TextEditingController();
+
+  bool codeSent = false;
+  bool loading = false;
+
+  Future<void> sendCode() async {
+    final number = phone.text.trim();
+
+    if (number.isEmpty) {
+      showMessage(context, 'شماره تلفن را وارد کن');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    try {
+      await db.auth.signInWithOtp(phone: number);
+      setState(() => codeSent = true);
+      showMessage(context, 'درخواست کد ثبت شد');
+    } catch (e) {
+      showMessage(context, 'خطا: ${errorText(e)}');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> verifyCode() async {
+    if (code.text.trim().isEmpty) {
+      showMessage(context, 'کد تأیید را وارد کن');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    try {
+      await db.auth.verifyOTP(
+        phone: phone.text.trim(),
+        token: code.text.trim(),
+        type: OtpType.sms,
+      );
+    } catch (e) {
+      showMessage(context, 'ورود ناموفق: ${errorText(e)}');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    phone.dispose();
+    code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(25),
+          child: Column(
+            children: [
+              const Icon(Icons.diamond, color: purple, size: 75),
+              const SizedBox(height: 12),
+              const Text(
+                'ALEIN',
+                style: TextStyle(
+                  color: purple,
+                  fontSize: 35,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'نسل جدید پیام‌رسانی',
+                style: TextStyle(color: muted),
+              ),
+              const SizedBox(height: 35),
+              TextField(
+                controller: phone,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'شماره تلفن با کد کشور',
+                  prefixIcon: Icon(Icons.phone),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (codeSent) ...[
+                const SizedBox(height: 14),
+                TextField(
+                  controller: code,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'کد تأیید',
+                    prefixIcon: Icon(Icons.lock),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: purple,
+                    padding: const EdgeInsets.all(16),
+                  ),
+                  onPressed: loading
+                      ? null
+                      : codeSent
+                          ? verifyCode
+                          : sendCode,
+                  child: Text(
+                    loading
+                        ? 'لطفاً صبر کن...'
+                        : codeSent
+                            ? 'تأیید و ورود'
+                            : 'دریافت کد ورود',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// --------------------------------------------------
+// MAIN NAVIGATION
+// --------------------------------------------------
 
 class MainPage extends StatefulWidget {
   const MainPage({super.key});
@@ -51,271 +226,243 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> {
-  int selectedIndex = 0;
+  int index = 0;
+  late Future<bool> ownerCheck;
 
-  final pages = const [
-    ChatsPage(),
-    GroupsPage(),
-    GiftsPage(),
-    ProfilePage(),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    ownerCheck = checkOwner();
+  }
 
-  final titles = [
-    'گفت‌وگوها',
-    'گروه‌ها و کانال‌ها',
-    'هدایا',
-    'پروفایل من',
-  ];
+  Future<bool> checkOwner() async {
+    try {
+      final result = await db.rpc('is_nova_owner');
+      return result == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: bg,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
+    return FutureBuilder<bool>(
+      future: ownerCheck,
+      builder: (context, snapshot) {
+        final isOwner = snapshot.data == true;
+
+        final pages = <Widget>[
+          const ChatsPage(),
+          const GroupsPage(),
+          const ProfilePage(),
+          if (isOwner) const OwnerPage(),
+        ];
+
+        final destinations = <NavigationDestination>[
+          const NavigationDestination(
+            icon: Icon(Icons.chat_bubble_outline),
+            label: 'چت',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.groups_outlined),
+            label: 'گروه‌ها',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            label: 'پروفایل',
+          ),
+          if (isOwner)
+            const NavigationDestination(
+              icon: Icon(Icons.admin_panel_settings),
+              label: 'مالک',
+            ),
+        ];
+
+        final safeIndex = index >= pages.length ? 0 : index;
+
+        return Scaffold(
+          appBar: AppBar(
+            backgroundColor: bg,
+            title: const Text(
               'ALEIN',
               style: TextStyle(
                 color: purple,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 3,
-                fontSize: 23,
               ),
             ),
-            Text(
-              titles[selectedIndex],
-              style: const TextStyle(
-                color: muted,
-                fontSize: 11,
+          ),
+          body: pages[safeIndex],
+          bottomNavigationBar: NavigationBar(
+            backgroundColor: panel,
+            selectedIndex: safeIndex,
+            indicatorColor: purple.withOpacity(.2),
+            onDestinationSelected: (value) {
+              setState(() => index = value);
+            },
+            destinations: destinations,
+          ),
+        );
+      },
+    );
+  }
+}
+
+// --------------------------------------------------
+// CHATS
+// --------------------------------------------------
+
+class ChatsPage extends StatefulWidget {
+  const ChatsPage({super.key});
+
+  @override
+  State<ChatsPage> createState() => _ChatsPageState();
+}
+
+class _ChatsPageState extends State<ChatsPage> {
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> conversations = [];
+
+  @override
+  void initState() {
+    super.initState();
+    loadChats();
+  }
+
+  Future<void> loadChats() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      final userId = db.auth.currentUser!.id;
+
+      final memberships = await db
+          .from('conversation_members')
+          .select('conversation_id')
+          .eq('user_id', userId);
+
+      final ids = memberships
+          .map((item) => item['conversation_id'].toString())
+          .toList();
+
+      if (ids.isEmpty) {
+        conversations = [];
+      } else {
+        final result = await db
+            .from('conversations')
+            .select()
+            .inFilter('id', ids)
+            .order('created_at', ascending: false);
+
+        conversations = List<Map<String, dynamic>>.from(result);
+      }
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error!, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: loadChats,
+              child: const Text('تلاش دوباره'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (conversations.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: loadChats,
+        child: ListView(
+          children: const [
+            SizedBox(height: 140),
+            Icon(Icons.forum_outlined, size: 60, color: purple),
+            SizedBox(height: 15),
+            Center(child: Text('هنوز گفت‌وگویی نداری')),
+            SizedBox(height: 8),
+            Center(
+              child: Text(
+                'پس از عضویت در گفتگوها، اینجا نمایش داده می‌شوند.',
+                style: TextStyle(color: muted),
               ),
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('جستجو به‌زودی فعال می‌شود')),
-              );
-            },
-            icon: const Icon(Icons.search),
-          ),
-          IconButton(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('اعلان‌ها به‌زودی فعال می‌شوند')),
-              );
-            },
-            icon: const Icon(Icons.notifications_none),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (selectedIndex == 0) const PremiumBanner(),
-          Expanded(child: pages[selectedIndex]),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: panel,
-        indicatorColor: purple.withOpacity(0.20),
-        selectedIndex: selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() => selectedIndex = index);
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble, color: purple),
-            label: 'چت',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.groups_outlined),
-            selectedIcon: Icon(Icons.groups, color: purple),
-            label: 'گروه‌ها',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.card_giftcard),
-            selectedIcon: Icon(Icons.card_giftcard, color: purple),
-            label: 'هدایا',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person, color: purple),
-            label: 'پروفایل',
-          ),
-        ],
-      ),
-    );
-  }
-}
+      );
+    }
 
-class PremiumBanner extends StatelessWidget {
-  const PremiumBanner({super.key});
+    return RefreshIndicator(
+      onRefresh: loadChats,
+      child: ListView.builder(
+        padding: const EdgeInsets.all(12),
+        itemCount: conversations.length,
+        itemBuilder: (context, index) {
+          final item = conversations[index];
+          final title = item['title']?.toString() ??
+              (item['type'] == 'private' ? 'گفت‌وگوی خصوصی' : 'گفت‌وگو');
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        gradient: const LinearGradient(
-          colors: [Color(0xFF392052), Color(0xFF171421)],
-        ),
-        border: Border.all(color: purple.withOpacity(0.5)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.diamond, color: Color(0xFFD8B6FF), size: 38),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'ALEIN PREMIUM',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  'تجربه ویژه پیام‌رسانی',
-                  style: TextStyle(color: muted, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: purple,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const PremiumPage(),
-                ),
-              );
-            },
-            child: const Text('مشاهده'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class ChatsPage extends StatelessWidget {
-  const ChatsPage({super.key});
-
-  static const chats = [
-    {
-      'name': 'گفت‌وگوی آزمایشی',
-      'message': 'به ALEIN خوش آمدی!',
-      'time': 'اکنون',
-      'icon': Icons.person,
-      'color': Color(0xFF57377C),
-    },
-    {
-      'name': 'تیم ALEIN',
-      'message': 'نسخه جدید در راه است',
-      'time': '۱۲:۳۰',
-      'icon': Icons.groups,
-      'color': Color(0xFF315C76),
-    },
-    {
-      'name': 'کانال رسمی',
-      'message': 'اخبار و اطلاعیه‌ها',
-      'time': 'دیروز',
-      'icon': Icons.campaign,
-      'color': Color(0xFF73502C),
-    },
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const Text(
-          'پیام‌های اخیر',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 12),
-        ...chats.map((chat) {
           return Card(
             color: panel,
-            margin: const EdgeInsets.only(bottom: 10),
             child: ListTile(
-              contentPadding: const EdgeInsets.all(10),
               leading: CircleAvatar(
-                radius: 27,
-                backgroundColor: chat['color'] as Color,
+                backgroundColor: purple.withOpacity(.2),
                 child: Icon(
-                  chat['icon'] as IconData,
-                  color: Colors.white,
+                  item['type'] == 'channel'
+                      ? Icons.campaign
+                      : item['type'] == 'group'
+                          ? Icons.groups
+                          : Icons.person,
+                  color: purple,
                 ),
               ),
-              title: Text(
-                chat['name'] as String,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                chat['message'] as String,
-                style: const TextStyle(color: muted),
-              ),
-              trailing: Text(
-                chat['time'] as String,
-                style: const TextStyle(color: muted, fontSize: 11),
-              ),
-              onTap: () {
-                Navigator.push(
+              title: Text(title),
+              subtitle: Text(item['description']?.toString() ?? 'ALEIN'),
+              trailing: const Icon(Icons.chevron_left),
+              onTap: () async {
+                await Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => ChatPage(
-                      name: chat['name'] as String,
+                      conversation: item,
                     ),
                   ),
                 );
+                loadChats();
               },
             ),
           );
-        }),
-        const SizedBox(height: 16),
-        const Text(
-          'شروع گفت‌وگوی جدید',
-          style: TextStyle(color: muted),
-        ),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const ChatPage(name: 'گفت‌وگوی جدید'),
-              ),
-            );
-          },
-          icon: const Icon(Icons.add, color: purple),
-          label: const Text('پیام جدید'),
-        ),
-      ],
+        },
+      ),
     );
   }
 }
 
-class ChatPage extends StatefulWidget {
-  final String name;
+// --------------------------------------------------
+// CHAT PAGE
+// --------------------------------------------------
 
-  const ChatPage({super.key, required this.name});
+class ChatPage extends StatefulWidget {
+  final Map<String, dynamic> conversation;
+
+  const ChatPage({super.key, required this.conversation});
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -323,91 +470,153 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final controller = TextEditingController();
-  final messages = <String>[];
+  final scrollController = ScrollController();
 
-  void sendMessage() {
+  bool sending = false;
+  bool loading = true;
+  String? error;
+  List<Map<String, dynamic>> messages = [];
+
+  String get conversationId =>
+      widget.conversation['id'].toString();
+
+  @override
+  void initState() {
+    super.initState();
+    loadMessages();
+  }
+
+  Future<void> loadMessages() async {
+    try {
+      final result = await db
+          .from('messages')
+          .select()
+          .eq('conversation_id', conversationId)
+          .eq('is_deleted', false)
+          .order('created_at');
+
+      messages = List<Map<String, dynamic>>.from(result);
+      error = null;
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> sendMessage() async {
     final value = controller.text.trim();
-    if (value.isEmpty) return;
+    if (value.isEmpty || sending) return;
 
-    setState(() {
-      messages.add(value);
+    setState(() => sending = true);
+
+    try {
+      await db.from('messages').insert({
+        'conversation_id': conversationId,
+        'sender_id': db.auth.currentUser!.id,
+        'content': value,
+        'message_type': 'text',
+      });
+
       controller.clear();
-    });
+      await loadMessages();
+    } catch (e) {
+      if (mounted) {
+        showMessage(context, 'ارسال ناموفق: ${errorText(e)}');
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
   }
 
   @override
   void dispose() {
     controller.dispose();
+    scrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final title = widget.conversation['title']?.toString() ??
+        'گفت‌وگو';
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.name),
         backgroundColor: panel,
-        actions: const [
-          Icon(Icons.call_outlined),
-          SizedBox(width: 18),
-          Icon(Icons.more_vert),
-          SizedBox(width: 8),
+        title: Text(title),
+        actions: [
+          IconButton(
+            onPressed: loadMessages,
+            icon: const Icon(Icons.refresh),
+          ),
         ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: messages.isEmpty
-                ? const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.forum_outlined, size: 55, color: purple),
-                        SizedBox(height: 12),
-                        Text('گفت‌وگو را شروع کن'),
-                        SizedBox(height: 5),
-                        Text(
-                          'پیام‌های این صفحه فعلاً آزمایشی هستند.',
-                          style: TextStyle(color: muted, fontSize: 12),
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : error != null
+                    ? Center(
+                        child: Text(
+                          error!,
+                          textAlign: TextAlign.center,
                         ),
-                      ],
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: messages.length,
-                    itemBuilder: (context, index) {
-                      return Align(
-                        alignment: Alignment.centerRight,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(13),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF392052),
-                            borderRadius: BorderRadius.circular(16),
+                      )
+                    : messages.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'هنوز پیامی ارسال نشده است',
+                              style: TextStyle(color: muted),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: messages.length,
+                            itemBuilder: (context, index) {
+                              final message = messages[index];
+                              final mine = message['sender_id'] ==
+                                  db.auth.currentUser!.id;
+
+                              return Align(
+                                alignment: mine
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 290,
+                                  ),
+                                  margin: const EdgeInsets.symmetric(
+                                    vertical: 5,
+                                  ),
+                                  padding: const EdgeInsets.all(13),
+                                  decoration: BoxDecoration(
+                                    color: mine
+                                        ? const Color(0xFF392052)
+                                        : panel,
+                                    borderRadius:
+                                        BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    message['content']?.toString() ??
+                                        'پیام',
+                                  ),
+                                ),
+                              );
+                            },
                           ),
-                          child: Text(messages[index]),
-                        ),
-                      );
-                    },
-                  ),
           ),
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
             color: panel,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
             child: Row(
               children: [
-                IconButton(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('ارسال فایل به‌زودی فعال می‌شود')),
-                    );
-                  },
-                  icon: const Icon(Icons.attach_file, color: purple),
-                ),
                 Expanded(
                   child: TextField(
                     controller: controller,
+                    minLines: 1,
+                    maxLines: 4,
                     decoration: InputDecoration(
                       hintText: 'پیام بنویس...',
                       filled: true,
@@ -416,17 +625,21 @@ class _ChatPageState extends State<ChatPage> {
                         borderRadius: BorderRadius.circular(25),
                         borderSide: BorderSide.none,
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
                     ),
                     onSubmitted: (_) => sendMessage(),
                   ),
                 ),
                 IconButton(
-                  onPressed: sendMessage,
-                  icon: const Icon(Icons.send, color: purple),
+                  onPressed: sending ? null : sendMessage,
+                  icon: sending
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Icon(Icons.send, color: purple),
                 ),
               ],
             ),
@@ -437,186 +650,205 @@ class _ChatPageState extends State<ChatPage> {
   }
 }
 
-class GroupsPage extends StatelessWidget {
+// --------------------------------------------------
+// GROUPS AND CHANNELS
+// --------------------------------------------------
+
+class GroupsPage extends StatefulWidget {
   const GroupsPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const Text(
-          'اجتماع‌های ALEIN',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-        ),
-        const SizedBox(height: 15),
-        const FeatureTile(
-          icon: Icons.groups,
-          title: 'گروه‌های من',
-          subtitle: 'گفت‌وگو با چند نفر در یک مکان',
-        ),
-        const FeatureTile(
-          icon: Icons.campaign,
-          title: 'کانال‌ها',
-          subtitle: 'دنبال‌کردن خبرها و مطالب',
-        ),
-        const FeatureTile(
-          icon: Icons.add_circle_outline,
-          title: 'ساخت گروه یا کانال',
-          subtitle: 'این قابلیت در مرحله اتصال به سرور فعال می‌شود',
-        ),
-      ],
-    );
-  }
+  State<GroupsPage> createState() => _GroupsPageState();
 }
 
-class GiftsPage extends StatelessWidget {
-  const GiftsPage({super.key});
+class _GroupsPageState extends State<GroupsPage> {
+  bool loading = true;
+  List<Map<String, dynamic>> items = [];
 
-  static const gifts = [
-    ['🌹', 'گل', '۱۰ الماس'],
-    ['💎', 'الماس', '۵۰ الماس'],
-    ['🎁', 'جعبه هدیه', '۱۰۰ الماس'],
-    ['👑', 'تاج', '۲۵۰ الماس'],
-    ['⭐', 'ستاره', '۳۰ الماس'],
-    ['🦋', 'پروانه', '۷۰ الماس'],
-  ];
+  @override
+  void initState() {
+    super.initState();
+    loadGroups();
+  }
+
+  Future<void> loadGroups() async {
+    setState(() => loading = true);
+
+    try {
+      final result = await db
+          .from('conversations')
+          .select()
+          .inFilter('type', ['group', 'channel'])
+          .eq('is_public', true)
+          .order('created_at', ascending: false);
+
+      items = List<Map<String, dynamic>>.from(result);
+    } catch (e) {
+      if (mounted) showMessage(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: panel,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: const Row(
-            children: [
-              Icon(Icons.diamond, color: purple, size: 38),
-              SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('موجودی آزمایشی', style: TextStyle(color: muted)),
-                  Text(
-                    '۱۰۰ الماس',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    return RefreshIndicator(
+      onRefresh: loadGroups,
+      child: items.isEmpty
+          ? ListView(
+              children: const [
+                SizedBox(height: 130),
+                Icon(Icons.groups, color: purple, size: 60),
+                SizedBox(height: 12),
+                Center(child: Text('گروه یا کانال عمومی وجود ندارد')),
+              ],
+            )
+          : ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                final item = items[index];
+
+                return Card(
+                  color: panel,
+                  child: ListTile(
+                    leading: Icon(
+                      item['type'] == 'channel'
+                          ? Icons.campaign
+                          : Icons.groups,
+                      color: purple,
                     ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 22),
-        const Text(
-          'فروشگاه هدایا',
-          style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 12),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: gifts.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            childAspectRatio: 1.15,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-          ),
-          itemBuilder: (context, index) {
-            final gift = gifts[index];
-            return Container(
-              decoration: BoxDecoration(
-                color: panel,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: purple.withOpacity(0.2)),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(gift[0], style: const TextStyle(fontSize: 35)),
-                  const SizedBox(height: 7),
-                  Text(
-                    gift[1],
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  Text(gift[2], style: const TextStyle(color: muted)),
-                  const SizedBox(height: 5),
-                  TextButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('خرید هدیه هنوز آزمایشی است.'),
-                        ),
+                    title: Text(item['title'] ?? 'بدون نام'),
+                    subtitle: Text(
+                      item['description'] ?? 'گفت‌وگوی عمومی',
+                    ),
+                    trailing: const Icon(Icons.chevron_left),
+                    onTap: () {
+                      showMessage(
+                        context,
+                        'برای ورود، عضویت این گفتگو باید توسط سرور انجام شود.',
                       );
                     },
-                    child: const Text('انتخاب هدیه'),
                   ),
-                ],
-              ),
-            );
-          },
-        ),
-      ],
+                );
+              },
+            ),
     );
   }
 }
 
-class ProfilePage extends StatelessWidget {
+// --------------------------------------------------
+// PROFILE
+// --------------------------------------------------
+
+class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
 
   @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  Map<String, dynamic>? profile;
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    loadProfile();
+  }
+
+  Future<void> loadProfile() async {
+    try {
+      final id = db.auth.currentUser!.id;
+
+      final result = await db
+          .from('profiles')
+          .select()
+          .eq('id', id)
+          .maybeSingle();
+
+      profile = result;
+    } catch (e) {
+      if (mounted) showMessage(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final user = Supabase.instance.client.auth.currentUser;
+    final user = db.auth.currentUser;
+
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final name = profile?['display_name']?.toString() ??
+        'کاربر ALEIN';
+    final username = profile?['username']?.toString() ?? '';
+    final avatar = profile?['avatar_url']?.toString() ?? '';
 
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
         const SizedBox(height: 20),
-        const CircleAvatar(
-          radius: 48,
-          backgroundColor: Color(0xFF392052),
-          child: Icon(Icons.person, size: 55, color: Colors.white),
+        Center(
+          child: CircleAvatar(
+            radius: 48,
+            backgroundColor: purple.withOpacity(.2),
+            backgroundImage:
+                avatar.startsWith('http') ? NetworkImage(avatar) : null,
+            child: avatar.startsWith('http')
+                ? null
+                : const Icon(Icons.person, size: 50, color: purple),
+          ),
         ),
-        const SizedBox(height: 14),
-        const Center(
+        const SizedBox(height: 15),
+        Center(
           child: Text(
-            'کاربر ALEIN',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+            name,
+            style: const TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
         Center(
           child: Text(
-            user?.phone ?? 'حساب آزمایشی',
+            username.isNotEmpty
+                ? '@$username'
+                : user?.phone ?? '',
             style: const TextStyle(color: muted),
           ),
         ),
         const SizedBox(height: 25),
-        const FeatureTile(
-          icon: Icons.diamond,
-          title: 'اشتراک Premium',
-          subtitle: 'مشاهده امکانات ویژه',
-        ),
-        const FeatureTile(
-          icon: Icons.account_balance_wallet_outlined,
-          title: 'کیف پول',
-          subtitle: 'موجودی و تراکنش‌ها',
-        ),
-        const FeatureTile(
-          icon: Icons.settings_outlined,
-          title: 'تنظیمات',
-          subtitle: 'مدیریت حساب کاربری',
+        if (profile?['is_verified'] == true)
+          const ListTile(
+            leading: Icon(Icons.verified, color: purple),
+            title: Text('حساب تأییدشده'),
+          ),
+        if (profile?['is_premium'] == true)
+          const ListTile(
+            leading: Icon(Icons.diamond, color: purple),
+            title: Text('ALEIN Premium'),
+          ),
+        Card(
+          color: panel,
+          child: ListTile(
+            leading: const Icon(Icons.refresh, color: purple),
+            title: const Text('به‌روزرسانی پروفایل'),
+            onTap: loadProfile,
+          ),
         ),
         const SizedBox(height: 20),
         OutlinedButton.icon(
           onPressed: () async {
-            await Supabase.instance.client.auth.signOut();
+            await db.auth.signOut();
           },
           icon: const Icon(Icons.logout),
           label: const Text('خروج از حساب'),
@@ -626,100 +858,243 @@ class ProfilePage extends StatelessWidget {
   }
 }
 
-class PremiumPage extends StatelessWidget {
-  const PremiumPage({super.key});
+// --------------------------------------------------
+// OWNER PANEL
+// --------------------------------------------------
+
+class OwnerPage extends StatefulWidget {
+  const OwnerPage({super.key});
+
+  @override
+  State<OwnerPage> createState() => _OwnerPageState();
+}
+
+class _OwnerPageState extends State<OwnerPage> {
+  bool loading = true;
+  bool isOwner = false;
+  String? error;
+  List<Map<String, dynamic>> reports = [];
+  List<Map<String, dynamic>> users = [];
+
+  @override
+  void initState() {
+    super.initState();
+    loadOwnerPanel();
+  }
+
+  Future<void> loadOwnerPanel() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      final result = await db.rpc('is_nova_owner');
+
+      if (result != true) {
+        isOwner = false;
+        return;
+      }
+
+      isOwner = true;
+
+      final reportResult = await db
+          .from('reports')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(100);
+
+      reports = List<Map<String, dynamic>>.from(reportResult);
+
+      final userResult = await db
+          .from('profiles')
+          .select('id,phone,username,display_name,is_verified,is_premium,created_at')
+          .order('created_at', ascending: false)
+          .limit(100);
+
+      users = List<Map<String, dynamic>>.from(userResult);
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('ALEIN PREMIUM')),
-      body: ListView(
-        padding: const EdgeInsets.all(22),
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (!isOwner) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.lock, color: purple, size: 55),
+            SizedBox(height: 12),
+            Text('دسترسی به پنل مالک مجاز نیست'),
+          ],
+        ),
+      );
+    }
+
+    if (error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error!),
+            FilledButton(
+              onPressed: loadOwnerPanel,
+              child: const Text('تلاش دوباره'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: loadOwnerPanel,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
         children: [
-          const SizedBox(height: 25),
-          const Icon(Icons.diamond, size: 90, color: purple),
-          const SizedBox(height: 20),
-          const Center(
-            child: Text(
-              'تجربه ویژه ALEIN',
-              style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF392052), panel],
+              ),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.admin_panel_settings,
+                  color: purple,
+                  size: 40,
+                ),
+                SizedBox(height: 10),
+                Text(
+                  'پنل مدیریت ALEIN',
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  'مدیریت و نظارت بر برنامه',
+                  style: TextStyle(color: muted),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          const Center(
-            child: Text(
-              'امکانات ویژه برای حساب Premium',
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: _statCard(
+                  'کاربران',
+                  users.length.toString(),
+                  Icons.people,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _statCard(
+                  'گزارش‌ها',
+                  reports.length.toString(),
+                  Icons.flag,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            'کاربران اخیر',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ...users.map((user) {
+            return Card(
+              color: panel,
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF392052),
+                  child: Icon(Icons.person, color: purple),
+                ),
+                title: Text(
+                  user['display_name']?.toString() ?? 'کاربر',
+                ),
+                subtitle: Text(
+                  '@${user['username'] ?? 'بدون نام کاربری'}',
+                ),
+                trailing: Icon(
+                  user['is_verified'] == true
+                      ? Icons.verified
+                      : Icons.person_outline,
+                  color: purple,
+                ),
+              ),
+            );
+          }),
+          const SizedBox(height: 22),
+          const Text(
+            'گزارش‌های کاربران',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (reports.isEmpty)
+            const Text(
+              'گزارشی ثبت نشده است.',
               style: TextStyle(color: muted),
             ),
-          ),
-          const SizedBox(height: 30),
-          const FeatureTile(
-            icon: Icons.verified,
-            title: 'نشان Premium',
-            subtitle: 'نمایش نشان ویژه کنار پروفایل',
-          ),
-          const FeatureTile(
-            icon: Icons.palette,
-            title: 'شخصی‌سازی بیشتر',
-            subtitle: 'انتخاب ظاهر و رنگ‌های بیشتر',
-          ),
-          const FeatureTile(
-            icon: Icons.card_giftcard,
-            title: 'هدایای ویژه',
-            subtitle: 'دسترسی به طرح‌های اختصاصی',
-          ),
-          const SizedBox(height: 25),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: purple,
-              padding: const EdgeInsets.all(16),
-            ),
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('اشتراک Premium هنوز آزمایشی است.'),
+          ...reports.map((report) {
+            return Card(
+              color: panel,
+              child: ListTile(
+                leading: const Icon(Icons.flag, color: Colors.orange),
+                title: Text(
+                  report['reason']?.toString() ?? 'بدون توضیح',
                 ),
-              );
-            },
-            child: const Text('به‌زودی فعال می‌شود'),
-          ),
+                subtitle: Text(
+                  'وضعیت: ${report['status'] ?? 'نامشخص'}',
+                ),
+              ),
+            );
+          }),
         ],
       ),
     );
   }
-}
 
-class FeatureTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  const FeatureTile({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      color: panel,
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: purple.withOpacity(0.15),
-          child: Icon(icon, color: purple),
-        ),
-        title: Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: const TextStyle(color: muted, fontSize: 12),
-        ),
-        trailing: const Icon(Icons.chevron_left, color: muted),
+  Widget _statCard(String title, String value, IconData icon) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, color: purple, size: 28),
+          const SizedBox(height: 8),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 23,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          Text(title, style: const TextStyle(color: muted)),
+        ],
       ),
     );
   }
